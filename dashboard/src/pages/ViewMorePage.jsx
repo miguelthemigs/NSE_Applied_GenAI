@@ -792,7 +792,7 @@ function SubthemesList({
                       : "text-on-surface-variant/85 font-medium"
                   }`}
                 >
-                  <span>{t("overview.card.comments", { n: row.quote_count ?? row.mentions })}</span>
+                  <span>{t("overview.card.comments", { n: row.sentiment?.comments ?? row.quote_count ?? row.mentions })}</span>
                   <span className="flex items-center gap-0.5 uppercase tracking-wider font-semibold">
                     {t("detail.breakdown.action")}{" "}
                     <Icon name="chevron_right" className="text-[10px]" />

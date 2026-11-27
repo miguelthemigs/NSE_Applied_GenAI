@@ -18,7 +18,8 @@ const MAIN = {
   subthemes: ['Internship support', 'Workload', 'Guidance'],
   subtheme_mentions: [
     { subtheme: 'Internship support', mentions: 6, percentage: 55, sentiment: counts(3, 3, 1, 6) },
-    { subtheme: 'Workload', mentions: 3, percentage: 27, sentiment: counts(0, 3, 0, 3) },
+    // The keyword count (4) differs from the 3 labelled comments: the row shows 3.
+    { subtheme: 'Workload', mentions: 4, percentage: 27, sentiment: counts(0, 3, 0, 3) },
     // Cached before US3: no counts, so no bar.
     { subtheme: 'Guidance', mentions: 2, percentage: 18 },
   ],
@@ -89,6 +90,7 @@ test.describe('US3: sentiment split per sub-theme', () => {
     await expect(support).toContainText('1 neutraal')
     await expect(page.getByRole('img', { name: 'Toon: 3 positief, 3 negatief, 1 neutraal' })).toBeVisible()
     await expect(page.getByRole('button', { name: /Workload/ })).toContainText('3 negatief')
+    await expect(page.getByRole('button', { name: /Workload/ })).toContainText('3 reacties')
     await expect(page.getByTestId('sentiment-compact')).toHaveCount(2)
     await expect(page.getByRole('button', { name: /Guidance/ }).getByTestId('sentiment-compact')).toHaveCount(0)
     await noHorizontalScroll(page)
