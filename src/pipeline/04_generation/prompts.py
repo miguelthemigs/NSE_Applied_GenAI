@@ -232,6 +232,42 @@ Batch summaries:
 """
 
 
+SENTIMENT_JSON_SCHEMA = """{
+  "labels": [
+    {"id": "E0001", "positive": true, "negative": false}
+  ]
+}"""
+
+
+def build_subtheme_sentiment_prompt(
+    parent_theme_name: str,
+    subtheme_name: str,
+    evidence: list,
+) -> str:
+    """US3: label every comment for ONE sub-theme (not for the whole answer)."""
+    lines = "".join(
+        f"- [{item.get('evidence_id')}] {item.get('document')}\n"
+        for item in evidence
+        if isinstance(item, dict)
+    )
+    return f"""Gemma 4 task: act as a strict JSON-only sentiment labeller for an education survey dashboard.
+Parent theme: {parent_theme_name}
+Subtheme focus: {subtheme_name}
+For every student response below, decide what it says about the subtheme focus only.
+- "positive": true when the response praises or is satisfied with something about the subtheme focus.
+- "negative": true when the response criticises, complains about, or asks to improve something about the subtheme focus.
+- Both can be true when the response contains praise AND criticism about the subtheme focus.
+- Both are false when the response is factual, unclear, off-topic for the subtheme focus, or has no opinion.
+Judge each response on its own words. Do not infer opinions that are not written.
+Return exactly one label per response, using the ID shown in brackets. Do not invent, rename, or skip IDs.
+{GEMMA_JSON_RESPONSE_CONTRACT}
+Respond EXACTLY in this JSON format:
+{SENTIMENT_JSON_SCHEMA}
+
+Responses:
+{lines}"""
+
+
 def _strip_thinking_block(text: str) -> str:
     """Remove Gemma-style <think>...</think> blocks before JSON extraction."""
     return re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
