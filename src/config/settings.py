@@ -38,4 +38,8 @@ HIERARCHICAL_RAG_BATCH_DOCUMENTS = int(
 HIERARCHICAL_RAG_MAX_DOCUMENTS = int(
     _env("HIERARCHICAL_RAG_MAX_DOCUMENTS", "240")
 )
+# US3: comments per sentiment-labelling call (small, so the model never skips IDs).
+SUBTHEME_SENTIMENT_BATCH_DOCUMENTS = int(
+    _env("SUBTHEME_SENTIMENT_BATCH_DOCUMENTS", "25")
+)
 INSIGHT_CACHE_VERSION = 12

@@ -13,6 +13,7 @@ from src.config.settings import (
     HIERARCHICAL_RAG_MAX_DOCUMENTS,
     INSIGHT_CACHE_VERSION,
     LLM_CONTEXT_DOCUMENTS,
+    SUBTHEME_SENTIMENT_BATCH_DOCUMENTS,
 )
 
 cache_store = import_module("src.pipeline.04_generation.cache")
@@ -226,6 +227,68 @@ def _subthemes_for_precompute(main_entry: dict) -> list[str]:
     return _clean_string_list(main_entry.get("subthemes") or [])[:MAX_SUBTHEMES]
 
 
+def _has_sentiment(entry) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("sentiment_counts"), dict)
+
+
+def _classify_subtheme_sentiment(
+    client, llm_model: str, theme_name: str, subtheme: str, evidence: list[dict]
+) -> dict:
+    """US3: label each comment of one sub-theme as positive / negative / both / neutral.
+
+    Small batches, so the model doesn't skip IDs. A batch that doesn't come back
+    as JSON leaves its comments unrated (shown as such), and the run goes on; a
+    lost llama-server still ends the run.
+    """
+    batch_size = max(1, SUBTHEME_SENTIMENT_BATCH_DOCUMENTS)
+    labels: list[dict] = []
+    for start in range(0, len(evidence), batch_size):
+        batch = evidence[start : start + batch_size]
+        prompt = prompts.build_subtheme_sentiment_prompt(theme_name, subtheme, batch)
+        try:
+            parsed = prompts.parse_llm_json(client.generate_json(llm_model, prompt))
+        except Exception as exc:
+            _reraise_fatal(exc)
+            print(f"[SENTIMENT] Batch {start // batch_size + 1} for {subtheme} unreadable: {exc}")
+            continue
+        batch_ids = {str(item.get("evidence_id")) for item in batch}
+        raw = parsed.get("labels") if isinstance(parsed, dict) else None
+        labels.extend(
+            label
+            for label in raw or []
+            if isinstance(label, dict) and str(label.get("id") or "").strip() in batch_ids
+        )
+    rows, counts = insight_metrics.subtheme_sentiment(evidence, labels)
+    return {"quote_sentiments": rows, "sentiment_counts": counts}
+
+
+def _backfill_subtheme_sentiment(
+    client,
+    collection,
+    entry: dict,
+    *,
+    theme_name: str,
+    subtheme: str,
+    filters: dict,
+    evidence_ids: list[str],
+    llm_model: str,
+) -> dict:
+    """A sub-theme cached before US3 gets only the labels, not a new summary."""
+    selected = _select_theme_documents(
+        collection,
+        theme_name,
+        filters=filters,
+        theme_query=subtheme,
+        evidence_ids=evidence_ids,
+    )
+    return {
+        **entry,
+        **_classify_subtheme_sentiment(
+            client, llm_model, theme_name, subtheme, selected["all_evidence"]
+        ),
+    }
+
+
 def _sanitize_cached_subthemes(cached_data: dict) -> dict:
     if not isinstance(cached_data, dict):
         return cached_data
@@ -261,6 +324,20 @@ def _sanitize_cached_subthemes(cached_data: dict) -> dict:
             row["percentage"] = int(
                 round((int(row.get("mentions") or 0) / total_mentions) * 100)
             )
+    if not cached_data.get("is_subtheme"):
+        # US3: the counts live with each sub-theme; join them onto the rows here
+        # instead of keeping a second copy in the main cache in sync.
+        subtheme_cache = load_subtheme_cache()
+        for row in mention_rows:
+            sub_entry = subtheme_cache.get(
+                _cache_key(
+                    str(cached_data.get("theme") or ""),
+                    cached_data.get("filters_applied"),
+                    str(row.get("subtheme") or "").strip(),
+                )
+            )
+            if _has_sentiment(sub_entry):
+                row["sentiment"] = sub_entry["sentiment_counts"]
     sanitized["subtheme_mentions"] = mention_rows
 
     return sanitized
@@ -492,7 +569,7 @@ def _generate_theme_payload(
     )
     relevant_evidence = selected["relevant_evidence"]
     if not relevant_evidence:
-        return _empty_theme_payload(
+        payload = _empty_theme_payload(
             theme_name,
             selected,
             filters=filters,
@@ -501,6 +578,10 @@ def _generate_theme_payload(
             llm_generation_settings=llm_generation_settings,
             theme_query=theme_query,
         )
+        if payload["is_subtheme"]:
+            rows, counts = insight_metrics.subtheme_sentiment([], [])
+            payload.update({"quote_sentiments": rows, "sentiment_counts": counts})
+        return payload
 
     parsed = _generate_hierarchical_json(
         client,
@@ -509,7 +590,7 @@ def _generate_theme_payload(
         relevant_evidence,
         theme_query=theme_query,
     )
-    return _theme_payload_from_parsed(
+    payload = _theme_payload_from_parsed(
         theme_name,
         selected,
         parsed,
@@ -519,6 +600,13 @@ def _generate_theme_payload(
         llm_generation_settings=llm_generation_settings,
         theme_query=theme_query,
     )
+    if payload["is_subtheme"]:
+        payload.update(
+            _classify_subtheme_sentiment(
+                client, llm_model, theme_name, str(theme_query), selected["all_evidence"]
+            )
+        )
+    return payload
 
 
 def generate_theme_summary(
@@ -847,14 +935,15 @@ def precompute_insights_stream(
                 ]
                 for st_idx, subtheme in enumerate(subthemes):
                     sub_key = _cache_key(theme_name, filters, subtheme)
-                    if sub_key in subtheme_cache and cache_has_full_subtheme_payload(
+                    cached_full = sub_key in subtheme_cache and cache_has_full_subtheme_payload(
                         subtheme_cache[sub_key],
                         llm_provider=provider,
                         llm_model=llm_model,
                         llm_generation_settings=llm_generation_settings,
                         match_llm_identity=True,
                         cache_key=sub_key,
-                    ):
+                    )
+                    if cached_full and _has_sentiment(subtheme_cache[sub_key]):
                         continue
                     yield stream_event("progress", stage="process", message=f"Sub-theme {st_idx + 1}/{len(subthemes)}: "
                                 f"{subtheme}", progress=_pct(i + 1), theme=theme_name)
@@ -870,19 +959,31 @@ def precompute_insights_stream(
                         if collection is None:
                             collection = retrieval.get_collection()
                         manifest = _manifest_for_subtheme(response_data, subtheme)
-                        sub_data = _generate_theme_payload(
-                            client=client,
-                            collection=collection,
-                            theme_name=theme_name,
-                            filters=filters,
-                            provider=provider,
-                            llm_model=llm_model,
-                            llm_generation_settings=llm_generation_settings,
-                            max_documents=max_documents,
-                            theme_query=subtheme,
-                            evidence_ids=manifest.get("evidence_ids") or [],
-                        )
-                        subtheme_cache[sub_key] = _stamped(sub_data)
+                        if cached_full:
+                            subtheme_cache[sub_key] = _backfill_subtheme_sentiment(
+                                client,
+                                collection,
+                                subtheme_cache[sub_key],
+                                theme_name=theme_name,
+                                subtheme=subtheme,
+                                filters=filters,
+                                evidence_ids=manifest.get("evidence_ids") or [],
+                                llm_model=llm_model,
+                            )
+                        else:
+                            sub_data = _generate_theme_payload(
+                                client=client,
+                                collection=collection,
+                                theme_name=theme_name,
+                                filters=filters,
+                                provider=provider,
+                                llm_model=llm_model,
+                                llm_generation_settings=llm_generation_settings,
+                                max_documents=max_documents,
+                                theme_query=subtheme,
+                                evidence_ids=manifest.get("evidence_ids") or [],
+                            )
+                            subtheme_cache[sub_key] = _stamped(sub_data)
                         generated += 1
                         save_subtheme_cache(subtheme_cache)
                     except Exception as exc:
@@ -962,14 +1063,15 @@ def precompute_insights_stream(
                         ]
                         for st_idx, subtheme in enumerate(subthemes):
                             sub_key = _cache_key(theme_name, combo, subtheme)
-                            if sub_key in subtheme_cache and cache_has_full_subtheme_payload(
+                            cached_full = sub_key in subtheme_cache and cache_has_full_subtheme_payload(
                                 subtheme_cache[sub_key],
                                 llm_provider=provider,
                                 llm_model=llm_model,
                                 llm_generation_settings=llm_generation_settings,
                                 match_llm_identity=True,
                                 cache_key=sub_key,
-                            ):
+                            )
+                            if cached_full and _has_sentiment(subtheme_cache[sub_key]):
                                 continue
                             yield stream_event("progress", stage="process", message=f"[combo {combo_idx + 1}/{total_combos}: {combo_label}] "
                                         f"Sub-theme {st_idx + 1}/{len(subthemes)}: {subtheme}", progress=base_progress, theme=theme_name)
@@ -987,19 +1089,31 @@ def precompute_insights_stream(
                                 manifest = _manifest_for_subtheme(
                                     response_data, subtheme
                                 )
-                                sub_data = _generate_theme_payload(
-                                    client=client,
-                                    collection=collection,
-                                    theme_name=theme_name,
-                                    filters=combo,
-                                    provider=provider,
-                                    llm_model=llm_model,
-                                    llm_generation_settings=llm_generation_settings,
-                                    max_documents=max_documents,
-                                    theme_query=subtheme,
-                                    evidence_ids=manifest.get("evidence_ids") or [],
-                                )
-                                subtheme_cache[sub_key] = _stamped(sub_data)
+                                if cached_full:
+                                    subtheme_cache[sub_key] = _backfill_subtheme_sentiment(
+                                        client,
+                                        collection,
+                                        subtheme_cache[sub_key],
+                                        theme_name=theme_name,
+                                        subtheme=subtheme,
+                                        filters=combo,
+                                        evidence_ids=manifest.get("evidence_ids") or [],
+                                        llm_model=llm_model,
+                                    )
+                                else:
+                                    sub_data = _generate_theme_payload(
+                                        client=client,
+                                        collection=collection,
+                                        theme_name=theme_name,
+                                        filters=combo,
+                                        provider=provider,
+                                        llm_model=llm_model,
+                                        llm_generation_settings=llm_generation_settings,
+                                        max_documents=max_documents,
+                                        theme_query=subtheme,
+                                        evidence_ids=manifest.get("evidence_ids") or [],
+                                    )
+                                    subtheme_cache[sub_key] = _stamped(sub_data)
                                 generated += 1
                                 save_subtheme_cache(subtheme_cache)
                             except Exception as exc:
@@ -1072,14 +1186,15 @@ def precompute_subthemes_stream(
                 ]
                 for subtheme in subtheme_labels:
                     sub_key = _cache_key(theme_name, combo, subtheme)
-                    if sub_key in subtheme_cache and cache_has_full_subtheme_payload(
+                    cached_full = sub_key in subtheme_cache and cache_has_full_subtheme_payload(
                         subtheme_cache[sub_key],
                         llm_provider=provider,
                         llm_model=llm_model,
                         llm_generation_settings=llm_generation_settings,
                         match_llm_identity=True,
                         cache_key=sub_key,
-                    ):
+                    )
+                    if cached_full and _has_sentiment(subtheme_cache[sub_key]):
                         continue
                     manifest = _manifest_for_subtheme(main_entry, subtheme)
                     work_items.append(
@@ -1089,6 +1204,7 @@ def precompute_subthemes_stream(
                             combo,
                             sub_key,
                             manifest.get("evidence_ids") or [],
+                            cached_full,
                         )
                     )
 
@@ -1103,25 +1219,39 @@ def precompute_subthemes_stream(
         client.ensure_model_available(llm_model, allow_download=allow_model_download)
 
         total = len(work_items)
-        for idx, (theme_name, subtheme, combo, sub_key, evidence_ids) in enumerate(work_items):
+        for idx, (theme_name, subtheme, combo, sub_key, evidence_ids, cached_full) in enumerate(work_items):
             progress = min(99, int((idx / total) * 100))
             combo_label = ", ".join(f"{k}={v}" for k, v in combo.items()) or "baseline"
-            yield stream_event("progress", stage="process", message=f"[{combo_label}] Generating subtheme: {subtheme} ({idx + 1}/{total})", progress=progress, theme=theme_name)
+            action = "Labelling sentiment for" if cached_full else "Generating subtheme:"
+            yield stream_event("progress", stage="process", message=f"[{combo_label}] {action} {subtheme} ({idx + 1}/{total})", progress=progress, theme=theme_name)
             attempted += 1
             try:
-                sub_data = _generate_theme_payload(
-                    client=client,
-                    collection=collection,
-                    theme_name=theme_name,
-                    filters=combo,
-                    provider=provider,
-                    llm_model=llm_model,
-                    llm_generation_settings=llm_generation_settings,
-                    theme_query=subtheme,
-                    evidence_ids=evidence_ids,
-                    max_documents=max_documents,
-                )
-                subtheme_cache[sub_key] = _stamped(sub_data)
+                if cached_full:
+                    sub_data = _backfill_subtheme_sentiment(
+                        client,
+                        collection,
+                        subtheme_cache[sub_key],
+                        theme_name=theme_name,
+                        subtheme=subtheme,
+                        filters=combo,
+                        evidence_ids=evidence_ids,
+                        llm_model=llm_model,
+                    )
+                    subtheme_cache[sub_key] = sub_data
+                else:
+                    sub_data = _generate_theme_payload(
+                        client=client,
+                        collection=collection,
+                        theme_name=theme_name,
+                        filters=combo,
+                        provider=provider,
+                        llm_model=llm_model,
+                        llm_generation_settings=llm_generation_settings,
+                        theme_query=subtheme,
+                        evidence_ids=evidence_ids,
+                        max_documents=max_documents,
+                    )
+                    subtheme_cache[sub_key] = _stamped(sub_data)
                 generated += 1
                 save_subtheme_cache(subtheme_cache)
                 quote_count = len(sub_data.get("quotes") or [])

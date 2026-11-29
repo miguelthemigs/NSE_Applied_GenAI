@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import {
   Link,
   NavLink,
@@ -25,6 +25,8 @@ import {
   searchFromFilters,
 } from "../utils/filters";
 import Icon from '../components/Icon.jsx'
+import SentimentBar from '../components/SentimentBar.jsx'
+import { filterBySentiment, sentimentKind } from '../utils/sentiment'
 
 function normaliseComment(comment) {
   return String(comment || "").replace(/^"+|"+$/g, "");
@@ -179,6 +181,7 @@ function buildSubthemeRows(subthemes, apiRows, sourceComments) {
           ? Number(row.doc_percentage)
           : null,
         quote_count: row.quote_count != null ? Number(row.quote_count) : null,
+        sentiment: row.sentiment ?? null,
       };
     });
   }
@@ -214,7 +217,15 @@ function buildSubthemeRows(subthemes, apiRows, sourceComments) {
 }
 
 // ── Comment card with expand/collapse ────────────────────────────────────────
-function CommentCard({ comment, accentColor, index = 0 }) {
+const SENTIMENT_TAG = {
+  positive: "text-success bg-success-container",
+  negative: "text-on-error-container bg-error-container",
+  mixed: "text-on-surface bg-surface-container-high",
+  neutral: "text-on-surface-variant bg-surface-container-high",
+  unrated: "text-on-surface-variant bg-surface-container-low",
+};
+
+function CommentCard({ comment, accentColor, index = 0, sentiment = null }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const text = normaliseComment(comment);
@@ -242,6 +253,14 @@ function CommentCard({ comment, accentColor, index = 0 }) {
         borderColor: expanded ? `${accentColor}30` : "rgba(114,119,129,0.1)",
       }}
     >
+      {sentiment && (
+        <span
+          data-sentiment={sentiment}
+          className={`self-start mb-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${SENTIMENT_TAG[sentiment]}`}
+        >
+          {t(`detail.sentiment.tag.${sentiment}`)}
+        </span>
+      )}
       <blockquote className="text-sm text-on-surface-variant leading-relaxed italic">
         "{displayText}"
       </blockquote>
@@ -765,6 +784,7 @@ function SubthemesList({
                     style={{ background: isActive ? "#ffffff" : gradient }}
                   />
                 </div>
+                <SentimentBar counts={row.sentiment} compact inverted={isActive} />
                 <div
                   className={`flex justify-between items-center w-full text-[10px] ${
                     isActive
@@ -772,7 +792,7 @@ function SubthemesList({
                       : "text-on-surface-variant/85 font-medium"
                   }`}
                 >
-                  <span>{t("overview.card.comments", { n: row.quote_count ?? row.mentions })}</span>
+                  <span>{t("overview.card.comments", { n: row.sentiment?.comments ?? row.quote_count ?? row.mentions })}</span>
                   <span className="flex items-center gap-0.5 uppercase tracking-wider font-semibold">
                     {t("detail.breakdown.action")}{" "}
                     <Icon name="chevron_right" className="text-[10px]" />
@@ -914,6 +934,12 @@ export default function ViewMorePage() {
 
   const [subthemeLiveData, setSubthemeLiveData] = useState(null);
   const [loadingSubtheme, setLoadingSubtheme] = useState(false);
+  // US3: tone filter for the sub-theme's comments. It belongs to one sub-theme,
+  // so switching sub-theme starts again at "all" (no effect needed).
+  const [sentimentChoice, setSentimentChoice] = useState({ subtheme: null, kind: "all" });
+  const sentimentFilter =
+    sentimentChoice.subtheme === decodedSubtheme ? sentimentChoice.kind : "all";
+  const commentsRef = useRef(null);
 
   useEffect(() => {
     if (!decodedSubtheme || !theme) {
@@ -971,10 +997,15 @@ export default function ViewMorePage() {
         (sm) => sm.subtheme === decodedSubtheme,
       )?.mentions;
       const subthemeQuotes = subthemeLiveData.quotes || [];
-      const linkedQuotes =
-        typeof mentionCount === "number" &&
-        mentionCount > 0 &&
-        mentionCount < subthemeQuotes.length
+      // US3: labelled comments carry their own text, so text and tone stay together.
+      const quoteSentiments = Array.isArray(subthemeLiveData.quote_sentiments)
+        ? subthemeLiveData.quote_sentiments.filter((row) => String(row?.document || "").trim().length > 1)
+        : null;
+      const linkedQuotes = quoteSentiments
+        ? quoteSentiments.map((row) => row.document)
+        : typeof mentionCount === "number" &&
+            mentionCount > 0 &&
+            mentionCount < subthemeQuotes.length
           ? subthemeQuotes.slice(0, mentionCount)
           : subthemeQuotes;
 
@@ -985,6 +1016,8 @@ export default function ViewMorePage() {
         subthemes: subthemeLiveData.subthemes || [],
         subtheme_mentions: subthemeLiveData.subtheme_mentions || [],
         quotes: linkedQuotes,
+        quote_sentiments: quoteSentiments,
+        sentiment_counts: subthemeLiveData.sentiment_counts || null,
         student_suggestions: subthemeLiveData.student_suggestions || [],
         positive_comments: subthemeLiveData.positive_comments || [],
         critical_comments: subthemeLiveData.critical_comments || [],
@@ -1035,10 +1068,23 @@ export default function ViewMorePage() {
     };
   }, [theme, effectiveData, decodedSubtheme, subthemeLiveData]);
 
-  const displayedComments = useMemo(
-    () => activeData?.quotes || [],
-    [activeData?.quotes],
-  );
+  const activeQuotes = activeData?.quotes;
+  const activeQuoteSentiments = activeData?.quote_sentiments;
+  const displayedComments = useMemo(() => {
+    if (activeQuoteSentiments) {
+      return filterBySentiment(activeQuoteSentiments, sentimentFilter).map((row) => ({
+        text: row.document,
+        sentiment: sentimentKind(row),
+      }));
+    }
+    return (activeQuotes || []).map((text) => ({ text, sentiment: null }));
+  }, [activeQuotes, activeQuoteSentiments, sentimentFilter]);
+  const hasSentimentRows = Boolean(activeQuoteSentiments);
+
+  const selectSentiment = (kind) => {
+    setSentimentChoice({ subtheme: decodedSubtheme, kind });
+    commentsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   if (loadingTheme) {
     return (
@@ -1272,13 +1318,20 @@ export default function ViewMorePage() {
                   </p>
                 </div>
               ) : (
-                <AIFeedbackBento
-                  positivePoints={activeData.positive_comments}
-                  negativePoints={activeData.critical_comments}
-                  comments={activeData.quotes}
-                  accentColor={colors.accent}
-                  loading={loadingLive || loadingSubtheme}
-                />
+                <>
+                  <SentimentBar
+                    counts={activeData.sentiment_counts}
+                    active={sentimentFilter}
+                    onSelect={selectSentiment}
+                  />
+                  <AIFeedbackBento
+                    positivePoints={activeData.positive_comments}
+                    negativePoints={activeData.critical_comments}
+                    comments={activeData.quotes}
+                    accentColor={colors.accent}
+                    loading={loadingLive || loadingSubtheme}
+                  />
+                </>
               )
             ) : (
               <AIFeedbackBento
@@ -1296,8 +1349,10 @@ export default function ViewMorePage() {
             />
 
             {/* Scrollable Comments Grid */}
-            {displayedComments.length > 0 && (
+            {(displayedComments.length > 0 || (hasSentimentRows && sentimentFilter !== "all")) && (
               <motion.div
+                ref={commentsRef}
+                id="subtheme-comments"
                 initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{
@@ -1323,11 +1378,15 @@ export default function ViewMorePage() {
                     {displayedComments.length}
                   </span>
                 </div>
+                {displayedComments.length === 0 && (
+                  <p className="text-sm text-on-surface-variant">{t("detail.sentiment.none")}</p>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[500px] overflow-y-auto pr-2 custom-scrollbar">
                   {displayedComments.map((comment, i) => (
                     <CommentCard
-                      key={i}
-                      comment={comment}
+                      key={`${sentimentFilter}-${i}`}
+                      comment={comment.text}
+                      sentiment={comment.sentiment}
                       accentColor={colors.accent}
                       index={i}
                     />
