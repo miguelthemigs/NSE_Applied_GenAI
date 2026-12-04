@@ -17,6 +17,7 @@ from src.config.settings import (
 )
 
 cache_store = import_module("src.pipeline.04_generation.cache")
+fixed_subthemes = import_module("src.pipeline.04_generation.fixed_subthemes")
 insight_metrics = import_module("src.pipeline.04_generation.insight_metrics")
 llm_clients = import_module("src.pipeline.04_generation.llm_clients")
 llama_cpp_models = import_module("src.pipeline.04_generation.llama_cpp_models")
@@ -343,6 +344,138 @@ def _sanitize_cached_subthemes(cached_data: dict) -> dict:
     return sanitized
 
 
+def _theme_evidence(collection, theme_name: str, filters: dict | None = None) -> list[dict]:
+    collected = retrieval.collect_theme_documents(
+        collection, theme_name, filters=_normalized_filters(filters)
+    )
+    return _with_evidence_ids(collected["evidence"])
+
+
+def _fixed_basis(collection, theme_name: str, cache: dict | None = None) -> dict | None:
+    """US6: the whole-survey sub-themes of a theme, with their comments as stable ids."""
+    baseline_entry = (cache if cache is not None else load_cache()).get(_cache_key(theme_name, {}))
+    if not cache_has_full_dashboard_payload(baseline_entry):
+        return None
+    sanitized = _sanitize_cached_subthemes(baseline_entry)
+    names = list(sanitized.get("subthemes") or [])
+    if not names:
+        return None
+    evidence = _theme_evidence(collection, theme_name)
+    return {
+        "entry": baseline_entry,
+        "names": names,
+        "manifest": sanitized.get(SUBTHEME_MANIFEST_FIELD) or [],
+        "evidence": evidence,
+        "id_of": fixed_subthemes.ids_by_evidence(evidence),
+        "members": fixed_subthemes.resolve_members(
+            sanitized.get(SUBTHEME_MANIFEST_FIELD) or [], evidence
+        ),
+    }
+
+
+def _group_ids(collection, theme_name: str, filters: dict | None, basis: dict) -> set[str]:
+    if not _normalized_filters(filters):
+        return set(basis["id_of"].values())
+    return {str(item["id"]) for item in _theme_evidence(collection, theme_name, filters)}
+
+
+def _subtheme_basis(basis: dict, entry: dict | None = None) -> dict:
+    return {
+        "generated_at": (entry or basis["entry"]).get("generated_at"),
+        "comments": len(basis["evidence"]),
+    }
+
+
+def _with_fixed_subthemes(
+    payload: dict,
+    filters: dict | None,
+    collection=None,
+    *,
+    cache: dict | None = None,
+) -> dict:
+    """US6: any main-theme answer shows the whole-survey sub-themes, counted in the selection.
+
+    Names, counts, shares and tone are plain counts of stored data, so the same
+    data and filters always give the same rows; no model is involved. A theme
+    without a whole-survey summary is left as it is.
+    """
+    theme_name = str((payload or {}).get("theme") or "")
+    if not theme_name:
+        return payload
+    collection = collection if collection is not None else retrieval.get_collection()
+    basis = _fixed_basis(collection, theme_name, cache)
+    if basis is None:
+        return payload
+    group_ids = _group_ids(collection, theme_name, filters, basis)
+    subtheme_cache = load_subtheme_cache()
+    tone = {}
+    for name in basis["names"]:
+        sub_entry = subtheme_cache.get(_cache_key(theme_name, {}, name))
+        if _has_sentiment(sub_entry):
+            tone[name] = {
+                basis["id_of"][str(row.get("evidence_id"))]: row
+                for row in sub_entry.get("quote_sentiments") or []
+                if str(row.get("evidence_id")) in basis["id_of"]
+            }
+    return {
+        **payload,
+        "subthemes": basis["names"],
+        SUBTHEME_MANIFEST_FIELD: basis["manifest"],
+        "subtheme_mentions": fixed_subthemes.derive_rows(
+            basis["names"], basis["members"], group_ids, tone
+        ),
+        "subthemes_fixed": True,
+        "subtheme_basis": _subtheme_basis(basis),
+        "group_comments": len(group_ids),
+    }
+
+
+def _filtered_subtheme_response(
+    theme_name: str, subtheme: str, filters: dict, collection=None
+) -> dict | None:
+    """US6: a sub-theme with filters = its whole-survey comments that are in the selection.
+
+    The AI summary of a sub-theme describes all students, so it is not shown
+    for a selection; the comments and their stored tone are. None when the
+    whole-survey sub-theme has not been written yet.
+    """
+    sub_key = _cache_key(theme_name, {}, subtheme)
+    sub_entry = load_subtheme_cache().get(sub_key)
+    if not cache_has_full_subtheme_payload(sub_entry, cache_key=sub_key):
+        return None
+    collection = collection if collection is not None else retrieval.get_collection()
+    basis = _fixed_basis(collection, theme_name)
+    if basis is None or subtheme not in basis["members"]:
+        return None
+    group_ids = _group_ids(collection, theme_name, filters, basis)
+    linked = [cid for cid in basis["members"][subtheme] if cid in group_ids]
+    document_of = {str(item["id"]): item["document"] for item in basis["evidence"]}
+    response = {
+        "status": "success",
+        "theme": theme_name,
+        "query": subtheme,
+        "is_subtheme": True,
+        "subtheme_scope": "filtered",
+        "filters_applied": _normalized_filters(filters),
+        "summary": None,
+        "positive_comments": [],
+        "critical_comments": [],
+        "student_suggestions": [],
+        "subthemes": [],
+        "subtheme_mentions": [],
+        "quotes": [document_of[cid] for cid in linked],
+        "group_comments": len(linked),
+        "subthemes_fixed": True,
+        "subtheme_basis": _subtheme_basis(basis, sub_entry),
+    }
+    if _has_sentiment(sub_entry):
+        rows, counts = fixed_subthemes.restrict_quote_sentiments(
+            sub_entry.get("quote_sentiments") or [], basis["id_of"], set(linked)
+        )
+        response.update({"quote_sentiments": rows, "sentiment_counts": counts})
+    return response
+
+
 def _cached_dashboard_response(
     cache: dict,
     theme_name: str,
@@ -641,8 +774,18 @@ def generate_theme_summary(
         )
         if cached_response is not None:
             print(f"[LLM] Returning cached summary for: {theme_name}")
-            return cached_response
+            return _with_fixed_subthemes(cached_response, filters, cache=cache)
     elif is_subquery:
+        if filters:
+            filtered = _filtered_subtheme_response(theme_name, theme_query, filters)
+            if filtered is not None:
+                return filtered
+            return {
+                "status": "not_cached",
+                "theme": theme_name,
+                "query": theme_query,
+                "message": "Subtheme insights not generated yet. Run the subtheme precompute first.",
+            }
         subtheme_cache = load_subtheme_cache()
         cached_response = _cached_subtheme_response(
             subtheme_cache,
@@ -699,7 +842,7 @@ def generate_theme_summary(
         save_cache(cache)
         print(f"[LLM] Saved summary to cache for: {theme_name}")
 
-        return response_data
+        return _with_fixed_subthemes(response_data, filters, collection, cache=cache)
     finally:
         client.unload(llm_model)
 
@@ -921,7 +1064,9 @@ def precompute_insights_stream(
                 continue
             save_cache(cache)
 
-        if precache_subthemes:
+        # US6: sub-themes are written once, for the whole survey; a filter only
+        # counts them (see _with_fixed_subthemes), so filter combos need none.
+        if precache_subthemes and not filters:
             subtheme_cache = load_subtheme_cache()
             for i, theme in enumerate(themes):
                 theme_name = theme.get("name")
@@ -1054,74 +1199,6 @@ def precompute_insights_stream(
                         continue
                     save_cache(cache)
 
-                    if precache_subthemes:
-                        subtheme_cache = load_subtheme_cache()
-                        subthemes = [
-                            subtheme
-                            for subtheme in _subthemes_for_precompute(response_data)
-                            if subtheme != theme_name
-                        ]
-                        for st_idx, subtheme in enumerate(subthemes):
-                            sub_key = _cache_key(theme_name, combo, subtheme)
-                            cached_full = sub_key in subtheme_cache and cache_has_full_subtheme_payload(
-                                subtheme_cache[sub_key],
-                                llm_provider=provider,
-                                llm_model=llm_model,
-                                llm_generation_settings=llm_generation_settings,
-                                match_llm_identity=True,
-                                cache_key=sub_key,
-                            )
-                            if cached_full and _has_sentiment(subtheme_cache[sub_key]):
-                                continue
-                            yield stream_event("progress", stage="process", message=f"[combo {combo_idx + 1}/{total_combos}: {combo_label}] "
-                                        f"Sub-theme {st_idx + 1}/{len(subthemes)}: {subtheme}", progress=base_progress, theme=theme_name)
-                            attempted += 1
-                            try:
-                                if client is None:
-                                    yield stream_event("progress", stage="load", message=f"Checking {provider} model '{llm_model}'...", progress=1)
-                                    client = get_llm_client(provider)
-                                    client.ensure_model_available(
-                                        llm_model,
-                                        allow_download=allow_model_download,
-                                    )
-                                if collection is None:
-                                    collection = retrieval.get_collection()
-                                manifest = _manifest_for_subtheme(
-                                    response_data, subtheme
-                                )
-                                if cached_full:
-                                    subtheme_cache[sub_key] = _backfill_subtheme_sentiment(
-                                        client,
-                                        collection,
-                                        subtheme_cache[sub_key],
-                                        theme_name=theme_name,
-                                        subtheme=subtheme,
-                                        filters=combo,
-                                        evidence_ids=manifest.get("evidence_ids") or [],
-                                        llm_model=llm_model,
-                                    )
-                                else:
-                                    sub_data = _generate_theme_payload(
-                                        client=client,
-                                        collection=collection,
-                                        theme_name=theme_name,
-                                        filters=combo,
-                                        provider=provider,
-                                        llm_model=llm_model,
-                                        llm_generation_settings=llm_generation_settings,
-                                        max_documents=max_documents,
-                                        theme_query=subtheme,
-                                        evidence_ids=manifest.get("evidence_ids") or [],
-                                    )
-                                    subtheme_cache[sub_key] = _stamped(sub_data)
-                                generated += 1
-                                save_subtheme_cache(subtheme_cache)
-                            except Exception as exc:
-                                _reraise_fatal(exc)
-                                yield stream_event("progress", stage="process", message=f"[combo {combo_idx + 1}/{total_combos}: {combo_label}] "
-                                            f"Sub-theme skipped {subtheme}: {str(exc)}", progress=base_progress, theme=theme_name)
-                                continue
-
         if attempted and not generated:
             yield _nothing_generated_event(attempted)
             return
@@ -1159,7 +1236,8 @@ def precompute_subthemes_stream(
         if json.dumps(combo, sort_keys=True) != baseline_key
     ]
 
-    all_combos = [filters] + normalized_grid
+    # US6: only the whole survey gets sub-theme summaries; filters count them.
+    all_combos = [combo for combo in [filters] + normalized_grid if not combo]
     client = None
     attempted = generated = 0
     try:
@@ -1310,7 +1388,7 @@ def themes_overview_payload(filters: dict) -> dict:
             "status": "success",
             "filters_applied": normalized_filters,
             "total_filtered_documents": total_filtered_documents,
-            "themes": themes,
+            "themes": _themes_with_fixed_subthemes(themes, normalized_filters),
         }
 
     exact_filter_cache = {
@@ -1329,7 +1407,16 @@ def themes_overview_payload(filters: dict) -> dict:
         "status": "success",
         "filters_applied": normalized_filters,
         "total_filtered_documents": total_filtered_documents,
-        "themes": themes,
+        "themes": _themes_with_fixed_subthemes(themes, normalized_filters),
+    }
+
+
+def _themes_with_fixed_subthemes(themes: dict, filters: dict) -> dict:
+    collection = retrieval.get_collection()
+    cache = load_cache()
+    return {
+        name: _with_fixed_subthemes(data, filters, collection, cache=cache)
+        for name, data in themes.items()
     }
 
 
