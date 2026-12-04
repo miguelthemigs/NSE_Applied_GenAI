@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from importlib import import_module
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -18,6 +20,7 @@ except ImportError:  # run as tests.test_fixed_subthemes
     from tests import isolation  # noqa: F401
 
 fixed = import_module("src.pipeline.04_generation.fixed_subthemes")
+cache_store = import_module("src.pipeline.04_generation.cache")
 generation = import_module("src.pipeline.04_generation.service")
 retrieval = import_module("src.pipeline.03_retrieval.service")
 llama_cpp_models = import_module("src.pipeline.04_generation.llama_cpp_models")
@@ -73,6 +76,19 @@ class DeriveRowsTests(unittest.TestCase):
         rows = fixed.derive_rows(NAMES, self.members, {"c99"})
         self.assertEqual([r["subtheme"] for r in rows], NAMES)
         self.assertEqual([(r["mentions"], r["percentage"], r["doc_percentage"]) for r in rows], [(0, 0, 0), (0, 0, 0)])
+
+    def test_equal_counts_get_equal_shares(self) -> None:
+        # Real data (Teachers, one programme): counts 1, 4, 1, 1 must not read 15% / 14% / 14%.
+        names = ["a", "b", "c", "d"]
+        members = {"a": ["c1"], "b": ["c2", "c3", "c4", "c5"], "c": ["c6"], "d": ["c7"]}
+        rows = fixed.derive_rows(names, members, {f"c{i}" for i in range(1, 8)})
+        self.assertEqual([r["percentage"] for r in rows], [14, 57, 14, 14])
+
+    def test_halves_round_up_like_the_dashboard(self) -> None:
+        # 1 of 8 = 12.5% -> 13 (JavaScript Math.round), not 12 (Python round-half-even).
+        members = {"a": ["c1"]}
+        rows = fixed.derive_rows(["a"], members, {f"c{i}" for i in range(1, 9)})
+        self.assertEqual(rows[0]["doc_percentage"], 13)
 
     def test_empty_group_has_no_division_by_zero(self) -> None:
         rows = fixed.derive_rows(NAMES, self.members, set())
@@ -257,6 +273,16 @@ class FixedSubthemeServiceTests(unittest.TestCase):
         self.assertEqual([r["mentions"] for r in theme["subtheme_mentions"]], [0, 2])
         self.assertEqual(theme["subthemes"], ["Internships", "Guest speakers"])
 
+    def test_unready_vector_store_still_serves_the_cached_summary(self) -> None:
+        def broken(*args, **kwargs):
+            raise RuntimeError("vector store not ready")
+
+        with mock.patch.object(retrieval, "collect_theme_documents", broken):
+            data = self.summary()
+        self.assertEqual(data["status"], "success")
+        self.assertEqual(data["summary"], "Whole survey.")
+        self.assertNotIn("subthemes_fixed", data)
+
     def test_theme_without_whole_survey_summary_is_left_alone(self) -> None:
         self.cache.clear()
         payload = generation._with_fixed_subthemes({"theme": THEME, "subthemes": []}, {"programme": "B"})
@@ -315,6 +341,25 @@ class PrecomputeTests(unittest.TestCase):
             )]
         self.assertEqual(events[-1]["status"], "success")
         self.assertEqual(calls, [None])  # the group-B theme summary only, no sub-theme summaries
+
+
+class OverviewResponseCacheTests(unittest.TestCase):
+    """Overview rows now read the sub-theme cache, so writing it must drop stored overview answers."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(mock.patch.object(cache_store, "SUBTHEME_CACHE_FILE", Path(tmp.name) / "sub.json"))
+
+    def test_saving_subthemes_drops_stored_overview(self) -> None:
+        cache_store.set_overview_response("{}", b"old")
+        cache_store.save_subtheme_cache({})
+        self.assertIsNone(cache_store.get_overview_response("{}"))
+
+    def test_clearing_subthemes_drops_stored_overview(self) -> None:
+        cache_store.set_overview_response("{}", b"old")
+        cache_store.clear_subtheme_cache()
+        self.assertIsNone(cache_store.get_overview_response("{}"))
 
 
 class SeedTests(unittest.TestCase):

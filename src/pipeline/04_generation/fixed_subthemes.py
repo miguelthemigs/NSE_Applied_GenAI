@@ -56,17 +56,13 @@ def tone_counts(rows: list[dict]) -> dict[str, int]:
     return counts
 
 
-def _shares(counts: list[int]) -> list[int]:
-    """Whole percentages that add up to 100 (largest remainder; ties keep list order)."""
-    total = sum(counts)
-    if total <= 0:
-        return [0 for _ in counts]
-    raw = [count * 100 / total for count in counts]
-    shares = [int(value) for value in raw]
-    order = sorted(range(len(counts)), key=lambda i: raw[i] - shares[i], reverse=True)
-    for i in order[: 100 - sum(shares)]:
-        shares[i] += 1
-    return shares
+def _percent(part: int, whole: int) -> int:
+    """Whole percentage, halves rounded up like the dashboard (JavaScript Math.round).
+
+    Plain rounding, not a forced total of 100: equal counts must show equal
+    percentages, or a report reads "1 comment 15%" next to "1 comment 14%".
+    """
+    return int(part * 100 / whole + 0.5) if whole > 0 else 0
 
 
 def derive_rows(
@@ -82,15 +78,16 @@ def derive_rows(
     """
     group = set(group_ids or ())
     in_group = [[cid for cid in members.get(name, []) if cid in group] for name in subthemes]
-    counts = [len(ids) for ids in in_group]
+    total = sum(len(ids) for ids in in_group)
     rows = []
-    for name, ids, count, share in zip(subthemes, in_group, counts, _shares(counts)):
+    for name, ids in zip(subthemes, in_group):
+        count = len(ids)
         row = {
             "subtheme": name,
             "mentions": count,
             "quote_count": count,
-            "percentage": share,
-            "doc_percentage": int(round(count * 100 / len(group))) if group else 0,
+            "percentage": _percent(count, total),
+            "doc_percentage": _percent(count, len(group)),
         }
         labels = (tone or {}).get(name)
         if labels:

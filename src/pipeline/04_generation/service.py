@@ -402,11 +402,16 @@ def _with_fixed_subthemes(
     theme_name = str((payload or {}).get("theme") or "")
     if not theme_name:
         return payload
-    collection = collection if collection is not None else retrieval.get_collection()
-    basis = _fixed_basis(collection, theme_name, cache)
-    if basis is None:
+    try:
+        collection = collection if collection is not None else retrieval.get_collection()
+        basis = _fixed_basis(collection, theme_name, cache)
+        if basis is None:
+            return payload
+        group_ids = _group_ids(collection, theme_name, filters, basis)
+    except Exception as exc:
+        # Counting needs the vector store; a cached summary must still be served without it.
+        print(f"[FIXED SUBTHEMES] {theme_name}: {exc}")
         return payload
-    group_ids = _group_ids(collection, theme_name, filters, basis)
     subtheme_cache = load_subtheme_cache()
     tone = {}
     for name in basis["names"]:
@@ -443,11 +448,15 @@ def _filtered_subtheme_response(
     sub_entry = load_subtheme_cache().get(sub_key)
     if not cache_has_full_subtheme_payload(sub_entry, cache_key=sub_key):
         return None
-    collection = collection if collection is not None else retrieval.get_collection()
-    basis = _fixed_basis(collection, theme_name)
-    if basis is None or subtheme not in basis["members"]:
+    try:
+        collection = collection if collection is not None else retrieval.get_collection()
+        basis = _fixed_basis(collection, theme_name)
+        if basis is None or subtheme not in basis["members"]:
+            return None
+        group_ids = _group_ids(collection, theme_name, filters, basis)
+    except Exception as exc:
+        print(f"[FIXED SUBTHEMES] {theme_name} / {subtheme}: {exc}")
         return None
-    group_ids = _group_ids(collection, theme_name, filters, basis)
     linked = [cid for cid in basis["members"][subtheme] if cid in group_ids]
     document_of = {str(item["id"]): item["document"] for item in basis["evidence"]}
     response = {

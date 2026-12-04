@@ -73,6 +73,32 @@ const ROUTES = {
   },
 }
 
+// Two groups for a filter change on the theme page: Pedagogiek's summary is
+// ready, HBO-ICT's is still being written.
+const SMALL = {
+  ...themeInsight(true),
+  vector_relevant_count: 3, group_comments: 3,
+  subtheme_mentions: [row('Internships', 1, 33), row('Guest speakers', 1, 33), row('Assignments', 1, 33)],
+}
+const TWO_GROUPS = {
+  ...ROUTES,
+  '/api/filter-options': {
+    status: 'success',
+    options: { academic_years: ['2025'], locations: [], programmes: ['B Pedagogiek', 'B HBO-ICT'], study_modes: ['voltijd'], cohorts: [], sectors: [], languages: [] },
+  },
+  '/api/themes-overview': (_route, request) => {
+    const programme = new URL(request.url()).searchParams.get('programme')
+    const insight = programme === 'B HBO-ICT' ? SMALL : themeInsight(Boolean(programme))
+    return { status: 'success', filters_applied: {}, total_filtered_documents: 22, themes: { [THEME]: insight } }
+  },
+  'POST /api/theme-summary': async (_route, request) => {
+    const body = request.postDataJSON()
+    if (body.filters?.programme === 'B Pedagogiek') return { ...themeInsight(true), summary: 'Pedagogiek summary.' }
+    if (!body.filters) return themeInsight(false)
+    await new Promise(() => {})
+  },
+}
+
 const subthemeList = (page) => page.getByRole('heading', { name: 'Belangrijkste subthema\'s' }).locator('xpath=../..')
 
 test.describe('US6: same filters, same sub-themes', () => {
@@ -115,6 +141,32 @@ test.describe('US6: same filters, same sub-themes', () => {
     await expect(page.locator('#subtheme-comments blockquote')).toHaveCount(2)
     await expect(page.getByText('Top 3 positieve punten')).toHaveCount(0)
     await expect(page.getByRole('status').filter({ hasText: 'Kleine groep' })).toContainText('2 reacties')
+  })
+
+  test('changing the filter on the theme page shows the new group straight away, not the old one', async ({ page, mockApi }) => {
+    await mockApi(TWO_GROUPS)
+    await page.goto('/thema/link_practice?opleiding=B%20Pedagogiek')
+    const list = subthemeList(page)
+    await expect(list.getByRole('button', { name: /Internships/ })).toContainText('2 reacties')
+
+    await page.getByRole('button', { name: /Opleiding/ }).click()
+    await page.getByRole('button', { name: 'B HBO-ICT' }).click()
+
+    await expect(list.getByRole('button', { name: /Internships/ })).toContainText('1 reacties')
+    await expect(page.getByRole('status').filter({ hasText: 'Kleine groep' })).toContainText('3 reacties')
+    await expect(page.getByTestId('stat-comments')).toHaveText('3')
+  })
+
+  test('a selection whose comments belong to no sub-theme says so, without sending you to step 4', async ({ page, mockApi }) => {
+    const zero = { ...themeInsight(true), subtheme_mentions: [row('Internships', 0, 0), row('Guest speakers', 0, 0), row('Assignments', 0, 0)] }
+    await mockApi({
+      ...ROUTES,
+      '/api/themes-overview': { status: 'success', filters_applied: {}, total_filtered_documents: 4, themes: { [THEME]: zero } },
+    })
+    await page.goto('/' + GROUP)
+    await expect(page.getByText('Geen gekoppelde reacties in deze selectie')).toBeVisible()
+    await expect(page.getByText('Nog geen subthema\'s voor deze filters')).toHaveCount(0)
+    await expect(page.getByText(/stap 4/)).toHaveCount(0)
   })
 
   test('opening the same filters twice gives the same rows', async ({ page, mockApi }) => {

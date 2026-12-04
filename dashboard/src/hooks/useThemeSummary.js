@@ -27,9 +27,8 @@ export function useThemeSummary(theme, filters = {}) {
 
     const fetchLiveSummary = async () => {
       setLoadingLive(true)
-      if (theme.cachedInsight?.summary) {
-        setLiveData(theme.cachedInsight)
-      }
+      // US6: never keep the previous filter's answer on screen while this one loads.
+      setLiveData(theme.cachedInsight?.summary ? theme.cachedInsight : null)
       try {
         const apiFilters = filtersToApiParams(filters)
         const res = await fetch(apiUrl('/api/theme-summary'), {

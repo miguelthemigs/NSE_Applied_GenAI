@@ -251,6 +251,8 @@
   "cloud.missing.body": "De aantallen per thema zijn gefilterd, maar de subthema's zijn niet voor deze filters samengevat.",
   "cloud.none.title": "Geen subthema's beschikbaar",
   "cloud.none.body": "Probeer minder filters, of schrijf eerst samenvattingen in stap 4.",
+  "cloud.zero.title": "Geen gekoppelde reacties in deze selectie",
+  "cloud.zero.body": "Deze selectie heeft reacties, maar geen ervan hoort bij een van de vaste subthema's.",
   "cloud.tooltip": "{word}: {n} keer genoemd ({theme})",
   "anon.layer.presidio": "Patroonherkenning plus taalmodel (spaCy) voor namen, titels, nummers en e-mailadressen.",
   "anon.layer.eu-pii": "Extra AI-model dat gegevens vindt die de eerste controle mist.",

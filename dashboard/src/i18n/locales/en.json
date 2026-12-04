@@ -251,6 +251,8 @@
   "cloud.missing.body": "Theme counts are filtered, but sub-themes haven't been summarised for these filters.",
   "cloud.none.title": "No sub-themes available",
   "cloud.none.body": "Try fewer filters, or write summaries in step 4 first.",
+  "cloud.zero.title": "No linked comments in this selection",
+  "cloud.zero.body": "This selection has comments, but none of them belongs to one of the fixed sub-themes.",
   "cloud.tooltip": "{word}: mentioned {n} times ({theme})",
   "anon.layer.presidio": "Pattern matching plus a language model (spaCy) for names, titles, numbers and email addresses.",
   "anon.layer.eu-pii": "Extra AI model that finds details the first check misses.",
