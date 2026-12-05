@@ -143,6 +143,12 @@ export default function Overview() {
     })
   }, [themes])
 
+  // US6: counted rows exist for this selection, even when every count is 0.
+  const hasFixedSubthemeRows = useMemo(
+    () => themes.some((theme) => (theme.subtheme_mentions || []).length > 0),
+    [themes],
+  )
+
   const hasFilteredThemeData = useMemo(() => {
     return themes.some((theme) => {
       const count = theme.responseCount ?? theme.percentage ?? 0
@@ -170,7 +176,8 @@ export default function Overview() {
 
   const hasActiveFilters = filtersHaveActiveValues(filters)
   const hasNoMatchingResponses = hasActiveFilters && overviewMeta?.totalFilteredDocuments === 0
-  const showNoSubthemeData = !hasNoMatchingResponses && hasActiveFilters && !hasFilteredSubthemeData
+  const showNoSubthemeData = !hasNoMatchingResponses && hasActiveFilters && !hasFilteredSubthemeData && !hasFixedSubthemeRows
+  const noLinkedComments = !hasNoMatchingResponses && hasActiveFilters && !hasFilteredSubthemeData && hasFixedSubthemeRows
   const displayThemes = hasNoMatchingResponses ? [] : themes
   // Nothing to show or filter yet (mockup Overview): plain disabled selects, no theme
   // heading and no sub-theme card under the state card.
@@ -386,6 +393,7 @@ export default function Overview() {
             themes={displayThemes}
             empty={hasNoMatchingResponses}
             missingFilteredData={showNoSubthemeData}
+            noLinkedComments={noLinkedComments}
           />
         )}
       </div>

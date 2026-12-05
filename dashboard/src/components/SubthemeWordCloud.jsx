@@ -6,7 +6,7 @@ import { themeLabel } from '../constants/realThemes'
 import { useI18n } from '../i18n/I18nProvider'
 import Icon from './Icon.jsx'
 
-export default function SubthemeWordCloud({ themes, empty = false, missingFilteredData = false }) {
+export default function SubthemeWordCloud({ themes, empty = false, missingFilteredData = false, noLinkedComments = false }) {
   const { t } = useI18n()
   const words = useMemo(() => {
     if (empty || missingFilteredData) return []
@@ -57,6 +57,14 @@ export default function SubthemeWordCloud({ themes, empty = false, missingFilter
           <p className="text-sm font-bold text-primary">{t('cloud.missing.title')}</p>
           <p className="text-xs text-on-surface-variant/70">
             {t('cloud.missing.body')}
+          </p>
+        </div>
+      ) : noLinkedComments ? (
+        <div className="flex flex-col items-center justify-center gap-2 py-8 min-h-[120px] text-center">
+          <Icon name="link_off" className="text-3xl text-outline" />
+          <p className="text-sm font-bold text-primary">{t('cloud.zero.title')}</p>
+          <p className="text-xs text-on-surface-variant/70">
+            {t('cloud.zero.body')}
           </p>
         </div>
       ) : words.length === 0 ? (

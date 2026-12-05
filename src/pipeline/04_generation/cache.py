@@ -198,19 +198,22 @@ def load_subtheme_cache() -> dict:
 
 
 def save_subtheme_cache(cache_data):
-    global _subtheme_cache_data, _subtheme_cache_mtime_ns
+    global _subtheme_cache_data, _subtheme_cache_mtime_ns, _overview_response_cache
     tmp_file = SUBTHEME_CACHE_FILE.with_suffix(f"{SUBTHEME_CACHE_FILE.suffix}.tmp")
     with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(cache_data, f, separators=(",", ":"))
     tmp_file.replace(SUBTHEME_CACHE_FILE)
     _subtheme_cache_data = cache_data
     _subtheme_cache_mtime_ns = _file_mtime_ns(SUBTHEME_CACHE_FILE)
+    # US6: overview rows carry the sub-themes' tone, so a stored answer is stale now.
+    _overview_response_cache = {}
 
 
 def clear_subtheme_cache() -> dict:
-    global _subtheme_cache_data, _subtheme_cache_mtime_ns
+    global _subtheme_cache_data, _subtheme_cache_mtime_ns, _overview_response_cache
     if SUBTHEME_CACHE_FILE.exists():
         SUBTHEME_CACHE_FILE.unlink()
     _subtheme_cache_data = {}
     _subtheme_cache_mtime_ns = None
+    _overview_response_cache = {}
     return {"status": "success", "message": "Subtheme cache cleared"}

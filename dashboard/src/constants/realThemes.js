@@ -92,6 +92,10 @@ export function buildRealTheme(themeName, insight = {}, { includeInsightDetails 
         ? insight.document_count
         : 0
 
+  // US6: counted sub-theme rows are valid for this selection even when the AI
+  // text describes another one (the backend marks them subthemes_fixed).
+  const includeSubthemes = includeInsightDetails || insight.subthemes_fixed === true
+
   return {
     id: meta.id,
     name: themeName,
@@ -102,11 +106,13 @@ export function buildRealTheme(themeName, insight = {}, { includeInsightDetails 
     percentage: frequency,
     responseCount,
     aiSummary: includeInsightDetails ? insight.summary || '' : '',
-    subthemes: includeInsightDetails && Array.isArray(insight.subthemes) ? insight.subthemes : [],
+    subthemes: includeSubthemes && Array.isArray(insight.subthemes) ? insight.subthemes : [],
     subtheme_mentions:
-      includeInsightDetails && Array.isArray(insight.subtheme_mentions)
+      includeSubthemes && Array.isArray(insight.subtheme_mentions)
         ? insight.subtheme_mentions
         : [],
+    subtheme_basis: includeSubthemes ? insight.subtheme_basis ?? null : null,
+    group_comments: typeof insight.group_comments === 'number' ? insight.group_comments : null,
     quotes: includeInsightDetails && Array.isArray(insight.quotes) ? insight.quotes : [],
     student_suggestions:
       includeInsightDetails && Array.isArray(insight.student_suggestions)

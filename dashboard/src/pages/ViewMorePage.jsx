@@ -27,6 +27,7 @@ import {
 import Icon from '../components/Icon.jsx'
 import SentimentBar from '../components/SentimentBar.jsx'
 import { filterBySentiment, sentimentKind } from '../utils/sentiment'
+import { isSmallGroup } from '../utils/fixedSubthemes'
 
 function normaliseComment(comment) {
   return String(comment || "").replace(/^"+|"+$/g, "");
@@ -704,8 +705,16 @@ function SubthemesList({
   activeSubtheme,
   accentColor,
   gradient,
+  basis = null,
 }) {
-  const { t } = useI18n();
+  const { t, formatDate } = useI18n();
+  // US6: say where the sub-themes come from, so a report can cite it.
+  const basisDate = formatDate(basis?.generated_at);
+  const basisText = basis
+    ? basisDate
+      ? t("detail.fixed.basis", { date: basisDate, n: basis.comments })
+      : t("detail.fixed.basisNoDate", { n: basis.comments })
+    : null;
   const sortedRows = [...rows].sort((a, b) => b.percentage - a.percentage);
   const hasRows = sortedRows.length > 0;
 
@@ -722,6 +731,11 @@ function SubthemesList({
         </h2>
         <Icon name="layers" className="text-outline text-xl" />
       </div>
+      {basisText && (
+        <p className="-mt-2 mb-4 text-[11px] leading-snug text-on-surface-variant">
+          {basisText}
+        </p>
+      )}
 
       {hasRows ? (
         <div className="flex flex-col gap-2.5">
@@ -814,13 +828,14 @@ function SubthemesList({
 // ── Quick stats row ─────────────────────────────────────────────────────────
 function QuickStats({ activeData, accentColor }) {
   const { t } = useI18n();
-  const totalComments = activeData.quotes?.length ?? 0;
+  // US6: the selection's comment count, also while the AI summary is still being written.
+  const totalComments = activeData.group_comments ?? activeData.quotes?.length ?? 0;
   const subthemeCount =
     activeData.subtheme_mentions?.length || activeData.subthemes?.length || 0;
   const suggestionCount = activeData.student_suggestions?.length || 0;
 
   const stats = [
-    { icon: "forum", value: totalComments, label: t("overview.stat.comments") },
+    { icon: "forum", value: totalComments, label: t("overview.stat.comments"), testId: "stat-comments" },
     { icon: "layers", value: subthemeCount, label: t("overview.stat.subthemes") },
     { icon: "lightbulb", value: suggestionCount, label: t("detail.stat.suggestions") },
   ];
@@ -840,7 +855,7 @@ function QuickStats({ activeData, accentColor }) {
           className="bg-surface-container-lowest rounded-xl p-4 border border-outline-variant/10 shadow-sm flex flex-col items-center gap-1"
         >
           <Icon name={stat.icon} filled className="text-lg" style={{ color: accentColor }} />
-          <span className="text-xl font-extrabold font-headline text-on-surface tabular-nums">
+          <span data-testid={stat.testId} className="text-xl font-extrabold font-headline text-on-surface tabular-nums">
             {stat.value}
           </span>
           <span className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant/60">
@@ -927,7 +942,38 @@ export default function ViewMorePage() {
 
   const loadingTheme = false;
 
-  const theme = routeTheme || fetchedTheme;
+  // US6: the counted sub-themes for the current filters come from the overview
+  // (instant, no AI), so they show even while a filtered summary is written.
+  const themeName = routeTheme?.name ?? THEME_NAME_BY_ID[id] ?? null;
+  const apiFilterKey = JSON.stringify(filtersToApiParams(filters));
+  const [overviewInsight, setOverviewInsight] = useState(null);
+  useEffect(() => {
+    if (!themeName) return undefined;
+    let alive = true;
+    setOverviewInsight(null);
+    const params = new URLSearchParams(JSON.parse(apiFilterKey));
+    fetch(apiUrl(`/api/themes-overview?${params}`))
+      .then((r) => r.json())
+      .then((data) => {
+        if (alive && data?.status === "success") setOverviewInsight(data.themes?.[themeName] ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [themeName, apiFilterKey]);
+
+  const theme = useMemo(() => {
+    const base = routeTheme || fetchedTheme;
+    if (!base || !overviewInsight?.subthemes_fixed) return base;
+    return {
+      ...base,
+      subthemes: overviewInsight.subthemes ?? [],
+      subtheme_mentions: overviewInsight.subtheme_mentions ?? [],
+      subtheme_basis: overviewInsight.subtheme_basis ?? null,
+      group_comments: overviewInsight.group_comments ?? null,
+    };
+  }, [routeTheme, fetchedTheme, overviewInsight]);
   const colors = theme ? getThemeColor(theme.id) : getThemeColor("content_org");
   const filterSearch = searchFromFilters(filters);
   const { liveData, loadingLive } = useThemeSummary(theme, filters);
@@ -1018,6 +1064,8 @@ export default function ViewMorePage() {
         quotes: linkedQuotes,
         quote_sentiments: quoteSentiments,
         sentiment_counts: subthemeLiveData.sentiment_counts || null,
+        group_comments: subthemeLiveData.group_comments ?? null,
+        scope: subthemeLiveData.subtheme_scope ?? null,
         student_suggestions: subthemeLiveData.student_suggestions || [],
         positive_comments: subthemeLiveData.positive_comments || [],
         critical_comments: subthemeLiveData.critical_comments || [],
@@ -1060,6 +1108,8 @@ export default function ViewMorePage() {
       quotes: comments,
       displayCommentCount:
         theme.responseCount ?? theme.percentage ?? comments.length,
+      group_comments: cached.group_comments ?? theme.group_comments ?? null,
+      subtheme_basis: cached.subtheme_basis ?? theme.subtheme_basis ?? null,
       student_suggestions: studentSuggestions,
       positive_comments:
         cached.positive_comments?.length > 0 ? cached.positive_comments : [],
@@ -1298,6 +1348,14 @@ export default function ViewMorePage() {
           </div>
         )}
 
+        {/* US6: a handful of comments can't carry percentages; say so. */}
+        {isSmallGroup(activeData.group_comments, hasActiveFilters) && (
+          <div role="status" className="mt-6 p-4 rounded-2xl bg-warning-container text-on-surface flex items-start gap-3">
+            <Icon name="group" className="text-2xl shrink-0" />
+            <p className="m-0 text-sm">{t("detail.smallGroup", { n: activeData.group_comments })}</p>
+          </div>
+        )}
+
         {/* ── Quick Stats ── */}
         <div className="mt-6">
           <QuickStats activeData={activeData} accentColor={colors.accent} />
@@ -1324,13 +1382,23 @@ export default function ViewMorePage() {
                     active={sentimentFilter}
                     onSelect={selectSentiment}
                   />
-                  <AIFeedbackBento
-                    positivePoints={activeData.positive_comments}
-                    negativePoints={activeData.critical_comments}
-                    comments={activeData.quotes}
-                    accentColor={colors.accent}
-                    loading={loadingLive || loadingSubtheme}
-                  />
+                  {activeData.scope === "filtered" ? (
+                    <div role="note" className="rounded-2xl border border-outline-variant/20 bg-surface-container-lowest p-4 md:p-6 flex items-start gap-3">
+                      <Icon name="filter_alt" className="text-2xl shrink-0 text-on-surface-variant" />
+                      <div>
+                        <p className="m-0 text-sm font-bold text-on-surface">{t("detail.fixed.filteredSub.title")}</p>
+                        <p className="m-0 mt-1 text-sm text-on-surface-variant">{t("detail.fixed.filteredSub.body")}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <AIFeedbackBento
+                      positivePoints={activeData.positive_comments}
+                      negativePoints={activeData.critical_comments}
+                      comments={activeData.quotes}
+                      accentColor={colors.accent}
+                      loading={loadingLive || loadingSubtheme}
+                    />
+                  )}
                 </>
               )
             ) : (
@@ -1429,6 +1497,7 @@ export default function ViewMorePage() {
                   activeSubtheme={decodedSubtheme}
                   accentColor={colors.accent}
                   gradient={colors.gradient}
+                  basis={activeData.subtheme_basis}
                 />
               ) : (
                 <div className="space-y-5">

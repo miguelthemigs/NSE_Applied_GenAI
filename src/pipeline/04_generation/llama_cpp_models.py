@@ -23,6 +23,9 @@ class LlamaCppGenerationSettings:
     repeat_penalty: float | None = None
     enable_thinking: bool = False
     json_mode: bool = False
+    # US6: a fixed seed, so rewriting a summary on the same machine and model
+    # comes as close to the same text as llama.cpp allows.
+    seed: int | None = 42
 
     @property
     def server_args(self) -> list[str]:
@@ -66,6 +69,8 @@ class LlamaCppGenerationSettings:
             payload["repeat_penalty"] = self.repeat_penalty
         if self.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if self.seed is not None:
+            payload["seed"] = self.seed
         return payload
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,6 +84,7 @@ class LlamaCppGenerationSettings:
             "repeat_penalty": self.repeat_penalty,
             "enable_thinking": self.enable_thinking,
             "json_mode": self.json_mode,
+            "seed": self.seed,
         }
 
 
