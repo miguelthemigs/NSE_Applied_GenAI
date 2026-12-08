@@ -7,7 +7,7 @@ The `04_generation` module represents the final analytical stage of the data pip
 ### 1. Semantic Theme Evidence Selection
 Theme insight generation uses assignments persisted during vector construction instead of hard-wiring each answer to its survey question. The backend applies dashboard metadata filters and queries the stored primary/candidate theme fields directly.
 
-Every answer has exactly one primary theme for frequency counting. A response marked ambiguous can also be evidence for its other candidate themes. Definite and ambiguous evidence are labeled separately in prompts, and the LLM is told to ignore candidate evidence that is not genuinely relevant.
+Every answer has exactly one primary theme, for counting and as evidence. A response marked ambiguous is evidence for its primary theme only. Definite and ambiguous evidence are labeled separately in prompts, and the LLM is told to ignore ambiguous evidence that is not genuinely relevant.
 
 Conservative whole-response matching reserves empty, placeholder, refusal, and generic Dutch, English, and German answers for `No Meaningful Response`. The sink is persisted deterministically and is not sent to normal educational-theme generation.
 
@@ -30,7 +30,9 @@ This component talks directly to local execution clients, with **llama.cpp** as 
 Once the final JSON answer is returned, the `insight_metrics.py` component structurally evaluates the extracted "Subthemes." Instead of blindly trusting the LLM, the system performs a localized NLP intersection check (ignoring stopwords, comparing structural roots) to calculate precisely what percentage of the assigned source documents maps directly back to the LLM-generated subthemes.
 
 ### 6. Deterministic Cache Control
-Since LLM generation is hardware expensive and slow, results are serialized to `CACHE_FILE`. Cache keys include applied filters, and existing payloads are reused when their dashboard shape is usable. Generation metadata such as cache version, model, and document limits is kept for audit/debugging, but changing those settings does not force regeneration; use the clear-cache endpoints when a fresh run is required.
+Since LLM generation is hardware expensive and slow, results are serialized to `CACHE_FILE`. Cache keys include applied filters, and existing payloads are reused when their dashboard shape is usable. Generation metadata such as cache version, model, seed, and document limits is kept for audit/debugging, but changing those settings does not force regeneration; use the clear-cache endpoints when a fresh run is required. A successful vector build or rerank clears the summary cache and the sub-theme cache.
+
+Every request uses a fixed `seed` and `cache_prompt: false`. Sampling stays as recommended for each model, but the same prompt can be repeated.
 
 ---
 

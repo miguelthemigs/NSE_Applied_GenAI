@@ -30,9 +30,15 @@ class CacheInvalidationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.cache_file = Path(tmp.name) / "gemma_cache.json"
         self.cache_file.write_text("{}", encoding="utf-8")
-        patcher = mock.patch.object(cache, "CACHE_FILE", self.cache_file)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.subtheme_cache_file = Path(tmp.name) / "gemma_subtheme_cache.json"
+        self.subtheme_cache_file.write_text("{}", encoding="utf-8")
+        for name, path in (
+            ("CACHE_FILE", self.cache_file),
+            ("SUBTHEME_CACHE_FILE", self.subtheme_cache_file),
+        ):
+            patcher = mock.patch.object(cache, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Step 1 is done, so the build gets past the anonymize gate.
         gate = mock.patch.object(
             pipeline_status,
@@ -53,16 +59,19 @@ class CacheInvalidationTests(unittest.TestCase):
     def test_failed_build_keeps_insight_cache(self):
         self._post("/api/build-vectors", "build_vectors_stream")
         self.assertTrue(self.cache_file.exists())
+        self.assertTrue(self.subtheme_cache_file.exists())
 
     def test_failed_rerank_keeps_insight_cache(self):
         self._post("/api/rerank-theme-assignments", "rerank_theme_assignments_stream")
         self.assertTrue(self.cache_file.exists())
+        self.assertTrue(self.subtheme_cache_file.exists())
 
     def test_invalidate_deletes_file_and_resets_overview_response_cache(self):
         cache.set_overview_response("k", b"x")
         vector_builder._invalidate_insight_cache()
         self.assertIsNone(cache.get_overview_response("k"))
         self.assertFalse(self.cache_file.exists())
+        self.assertFalse(self.subtheme_cache_file.exists())
 
 
 if __name__ == "__main__":

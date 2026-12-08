@@ -136,6 +136,8 @@ class ThemeClassificationTests(unittest.TestCase):
             checkpoint_path = root / "vector_checkpoint.json"
             cache_path = root / "gemma_cache.json"
             cache_path.write_text('{"stale": true}', encoding="utf-8")
+            subtheme_cache_path = root / "gemma_subtheme_cache.json"
+            subtheme_cache_path.write_text('{"stale": true}', encoding="utf-8")
             question = "What should improve?"
             pd.DataFrame(
                 {
@@ -158,6 +160,11 @@ class ThemeClassificationTests(unittest.TestCase):
                     import_module("src.pipeline.04_generation.cache"),
                     "CACHE_FILE",
                     cache_path,
+                ),
+                mock.patch.object(
+                    import_module("src.pipeline.04_generation.cache"),
+                    "SUBTHEME_CACHE_FILE",
+                    root / "gemma_subtheme_cache.json",
                 ),
                 mock.patch.object(
                     vector_builder,
@@ -196,6 +203,7 @@ class ThemeClassificationTests(unittest.TestCase):
             self.assertEqual(first_batch_event["progress"], 94)
             # An interrupted build must keep the existing summaries.
             self.assertTrue(cache_path.exists())
+            self.assertTrue(subtheme_cache_path.exists())
             interrupted_collection = chromadb.PersistentClient(
                 path=str(db_path)
             ).get_collection("survey_responses")
@@ -221,6 +229,11 @@ class ThemeClassificationTests(unittest.TestCase):
                     import_module("src.pipeline.04_generation.cache"),
                     "CACHE_FILE",
                     cache_path,
+                ),
+                mock.patch.object(
+                    import_module("src.pipeline.04_generation.cache"),
+                    "SUBTHEME_CACHE_FILE",
+                    root / "gemma_subtheme_cache.json",
                 ),
                 mock.patch.object(
                     vector_builder,
@@ -254,8 +267,10 @@ class ThemeClassificationTests(unittest.TestCase):
             self.assertEqual(events[-1]["status"], "success", events)
             # A successful build invalidates the stale summaries.
             self.assertFalse(cache_path.exists())
+            self.assertFalse(subtheme_cache_path.exists())
             self.assertIsNone(insight_cache.get_overview_response("k"))
-            self.assertEqual(second_model.document_batches, [["Teacher feedback response 100"]])
+            # Only the last answer in canonical (text) order was still missing.
+            self.assertEqual(second_model.document_batches, [["Teacher feedback response 99"]])
             completed = chromadb.PersistentClient(
                 path=str(db_path)
             ).get_collection("survey_responses")
@@ -308,6 +323,11 @@ class ThemeClassificationTests(unittest.TestCase):
                     import_module("src.pipeline.04_generation.cache"),
                     "CACHE_FILE",
                     cache_path,
+                ),
+                mock.patch.object(
+                    import_module("src.pipeline.04_generation.cache"),
+                    "SUBTHEME_CACHE_FILE",
+                    root / "gemma_subtheme_cache.json",
                 ),
                 mock.patch.object(
                     vector_builder,
@@ -445,6 +465,11 @@ class ThemeClassificationTests(unittest.TestCase):
                     import_module("src.pipeline.04_generation.cache"),
                     "CACHE_FILE",
                     root / "gemma_cache.json",
+                ),
+                mock.patch.object(
+                    import_module("src.pipeline.04_generation.cache"),
+                    "SUBTHEME_CACHE_FILE",
+                    root / "gemma_subtheme_cache.json",
                 ),
             ):
                 events = [

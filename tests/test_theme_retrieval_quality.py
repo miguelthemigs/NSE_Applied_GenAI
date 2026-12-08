@@ -279,7 +279,7 @@ class PersistedThemeRetrievalTests(unittest.TestCase):
             ["The teacher explains clearly."],
         )
 
-    def test_ambiguous_answer_is_evidence_for_both_candidates(self) -> None:
+    def test_ambiguous_answer_is_evidence_only_for_its_primary_theme(self) -> None:
         teachers = retrieval.collect_theme_documents(
             self.collection,
             "Teachers",
@@ -293,7 +293,7 @@ class PersistedThemeRetrievalTests(unittest.TestCase):
         )
 
         self.assertIn(ambiguous_document, teachers["ambiguous_documents"])
-        self.assertIn(ambiguous_document, support["ambiguous_documents"])
+        self.assertNotIn(ambiguous_document, support["documents"])
 
     def test_ambiguous_answer_is_counted_once_under_primary_theme(self) -> None:
         distribution = retrieval.theme_distribution(self.collection)
@@ -317,10 +317,7 @@ class PersistedThemeRetrievalTests(unittest.TestCase):
         self.assertEqual(result["vector_relevant_count"], 2)
         self.assertEqual(
             result["ambiguous_documents"],
-            [
-                "The teacher is helpful, but I also need mentor support.",
-                "My mentor also explains difficult course material.",
-            ],
+            ["The teacher is helpful, but I also need mentor support."],
         )
 
     def test_predefined_summary_loads_neither_embedding_nor_reranker(self) -> None:
@@ -353,7 +350,7 @@ class PersistedThemeRetrievalTests(unittest.TestCase):
         load_embedding.assert_not_called()
         load_reranker.assert_not_called()
         self.assertEqual(payload["definite_evidence_count"], 1)
-        self.assertEqual(payload["ambiguous_evidence_count"], 2)
+        self.assertEqual(payload["ambiguous_evidence_count"], 1)
         self.assertIn("Definite evidence:", client.prompts[0])
         self.assertIn("Ambiguous candidate evidence:", client.prompts[0])
         self.assertIn(

@@ -257,7 +257,6 @@ LAYER2_FP16=1
 DISABLE_SPACY_MODEL_AUTO_INSTALL=1
 RERANKER_ENABLED=true
 RERANKER_MODEL=zeroentropy/zerank-2-reranker
-RERANKER_BATCH_SIZE=4
 RERANKER_CANDIDATE_MULTIPLIER=5
 RERANKER_MAX_CANDIDATES=100
 THEME_CLASSIFICATION_CANDIDATES=3
@@ -508,8 +507,8 @@ Behavior:
 - Retrieves broad candidates from Chroma.
 - Uses `zeroentropy/zerank-2-reranker` by default to rerank candidates.
 - Reads predefined dashboard theme distribution from persisted primary assignments.
-- Returns definite primary evidence plus ambiguous candidate evidence without loading models.
-- Caches filtered theme overview frequency results in memory.
+- Returns each answer only under its primary theme, without loading models. Unsure answers are labelled as ambiguous there.
+- Caches filtered theme counts in memory, but never the summaries shown with them.
 
 ### 5. Generate Insights
 
@@ -538,8 +537,9 @@ Behavior:
 - Checks llama.cpp availability and the selected Gemma GGUF model before generation.
 - Supports these Unsloth dynamic Q4 model ids: `unsloth/gemma-4-E2B-it-qat-GGUF:UD-Q4_K_XL`, `unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q4_K_XL`, `unsloth/gemma-4-12B-it-qat-GGUF:UD-Q4_K_XL`, `unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL`, and `unsloth/gemma-4-31B-it-qat-GGUF:UD-Q4_K_XL`.
 - Uses semantic hierarchical RAG for theme insights instead of fixing answers to their original survey question.
-- First applies metadata filters, then reads indexing-time primary and ambiguous candidate assignments directly from Chroma metadata.
-- Counts each answer once under its primary theme while allowing genuinely multi-topic ambiguous evidence in multiple summaries.
+- First applies metadata filters, then reads the indexing-time primary assignments directly from Chroma metadata.
+- Counts and lists each answer once, under its primary theme.
+- Uses a fixed seed and no prompt caching, so the same data and filters can give the same summary again.
 - Splits the assigned answers into map batches of `HIERARCHICAL_RAG_BATCH_DOCUMENTS` answers. The default is `60` answers per small summary.
 - Generates one JSON summary per batch, then sends those batch summaries into a final reduce prompt that produces the dashboard insight.
 - `HIERARCHICAL_RAG_MAX_DOCUMENTS=0` means no artificial document cap; set it above `0` to sample only the closest assigned answers during testing.

@@ -143,12 +143,15 @@ def _get_evidence_rows(
                 "evidence_type": evidence_type,
             }
         )
+    # US6: text and ID break ties, so equal scores never depend on the order
+    # in which the database happens to return the rows.
     rows.sort(
         key=lambda row: (
-            row["classification_score"],
-            -row["distance"],
-        ),
-        reverse=True,
+            -row["classification_score"],
+            row["distance"],
+            row["document"],
+            row["id"],
+        )
     )
     return rows
 
@@ -551,9 +554,14 @@ def collect_theme_documents(
     filters: dict | None = None,
     model_id: str | None = None,
 ) -> dict:
-    """Collect persisted definite and ambiguous evidence for one predefined theme."""
+    """Collect one theme's answers: those with this theme as their primary theme.
+
+    US5: an answer belongs to exactly one theme. An answer the classifier was
+    unsure about is still labelled "ambiguous", but only under its primary theme,
+    so the comments listed under a theme are the ones its count is based on.
+    """
     del model_id
-    classification = validate_theme_classification(collection)
+    validate_theme_classification(collection)
     where_filter = build_where_filter(filters or {})
     distribution = theme_distribution(collection, where_filter=where_filter)
     total_docs = distribution["total_docs"]
@@ -591,18 +599,10 @@ def collect_theme_documents(
 
     ambiguous_rows = []
     if theme_name != LOW_INFORMATION_THEME:
-        candidate_conditions = [
-            {f"theme_candidate_{position}": theme_name}
-            for position in range(1, classification.candidate_count + 1)
-        ]
         ambiguous_clause = _combine_where(
             where_filter,
+            {"theme_primary": theme_name},
             {"theme_ambiguous": True},
-            (
-                candidate_conditions[0]
-                if len(candidate_conditions) == 1
-                else {"$or": candidate_conditions}
-            ),
         )
         ambiguous_rows = _get_evidence_rows(
             collection,
@@ -695,31 +695,30 @@ def filtered_themes_overview(cache: dict, filters: dict) -> dict:
     if not filters:
         return cache
 
+    # US6: remember only the counts, which depend on the data and the filters.
+    # Remembering the merged summaries too returned stale themes when a summary
+    # was written after the first request with the same filters.
     cache_key = theme_overview_cache_key(filters)
-    if cache_key in _theme_overview_cache:
-        return _theme_overview_cache[cache_key]
-
-    collection = get_collection()
-    where_clause = build_where_filter(filters)
-    filtered_docs = collection.get(where=where_clause)
-    total_docs = len(filtered_docs["ids"]) if filtered_docs and filtered_docs["ids"] else 0
+    distribution = _theme_overview_cache.get(cache_key)
+    if distribution is None:
+        collection = get_collection()
+        distribution = theme_distribution(
+            collection,
+            collection_embedding_model(collection),
+            where_filter=build_where_filter(filters),
+        )
+        _theme_overview_cache[cache_key] = distribution
 
     import copy
 
     new_cache = copy.deepcopy(cache)
-    if total_docs == 0:
+    if distribution["total_docs"] == 0:
         for theme in new_cache:
             new_cache[theme]["frequency"] = 0
             new_cache[theme]["vector_relevant_count"] = 0
             new_cache[theme]["document_count"] = 0
-        _theme_overview_cache[cache_key] = new_cache
         return new_cache
 
-    distribution = theme_distribution(
-        collection,
-        collection_embedding_model(collection),
-        where_filter=where_clause,
-    )
     for theme_name in THEMES_LIST:
         if theme_name not in new_cache:
             continue
@@ -728,7 +727,6 @@ def filtered_themes_overview(cache: dict, filters: dict) -> dict:
             theme_name, 0
         )
 
-    _theme_overview_cache[cache_key] = new_cache
     return new_cache
 
 

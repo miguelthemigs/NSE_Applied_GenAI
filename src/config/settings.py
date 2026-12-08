@@ -20,7 +20,10 @@ RERANKER_CANDIDATE_MULTIPLIER = int(
     _env("RERANKER_CANDIDATE_MULTIPLIER", "5")
 )
 RERANKER_MAX_CANDIDATES = int(_env("RERANKER_MAX_CANDIDATES", "240"))
-RERANKER_BATCH_SIZE = int(_env("RERANKER_BATCH_SIZE", "4"))
+# US6: fixed on purpose. With more than one pair per batch, padding makes a
+# score depend on the other pairs in the batch (up to 0.19 measured), so the
+# same answer could get another theme. It is also faster on 8 GB GPUs.
+RERANKER_BATCH_SIZE = 1
 EMBEDDING_BATCH_SIZE = int(_env("EMBEDDING_BATCH_SIZE", "100"))
 THEME_CLASSIFICATION_CANDIDATES = int(
     _env("THEME_CLASSIFICATION_CANDIDATES", "3")

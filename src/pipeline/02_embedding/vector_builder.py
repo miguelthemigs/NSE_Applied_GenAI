@@ -153,7 +153,11 @@ def _collection_metadata(
 
 
 def _invalidate_insight_cache() -> None:
-    import_module("src.pipeline.04_generation.cache").clear_insight_cache()
+    # US6: both caches describe the old themes. Keeping the sub-theme cache
+    # showed old comments whenever a sub-theme name came back after a rebuild.
+    cache = import_module("src.pipeline.04_generation.cache")
+    cache.clear_insight_cache()
+    cache.clear_subtheme_cache()
 
 
 def _validate_classified_collection(
@@ -291,6 +295,20 @@ def build_metadata(row) -> dict:
         if col in row and pd.notna(row[col]) and str(row[col]).strip():
             meta[col.lower()] = str(row[col])
     return meta
+
+
+def canonical_row_order(df: pd.DataFrame) -> pd.DataFrame:
+    """US6: the same rows always get the same order, batches and document IDs.
+
+    An export may list the same answers in any row or column order. Sorting on
+    every column, with the column names sorted too, makes two builds of the
+    same data identical.
+    """
+    keys = df.astype(str)
+    first = [column for column in ("question", "answer") if column in df.columns]
+    rest = sorted((column for column in df.columns if column not in first), key=str)
+    order = keys.sort_values(by=first + rest, kind="stable").index
+    return df.loc[order].reset_index(drop=True)
 
 
 def _candidate_rows_from_metadata(metadata: dict) -> list[dict]:
@@ -580,7 +598,9 @@ def build_vector_db(csv_path="data/anonymized_output.csv", db_path="./survey_vec
     if not all_records:
         raise Exception("No matching answer columns found in the dataset.")
         
-    df_combined = pd.concat(all_records, ignore_index=True)
+    df_combined = canonical_row_order(
+        pd.concat(all_records, ignore_index=True)
+    )
 
     classification = _classification_for_embedding_model(EMBEDDING_MODEL)
     print(f"Generating embeddings and theme assignments for {len(df_combined)} rows...")
@@ -714,7 +734,9 @@ def build_vector_db_stream(
             yield stream_event("error", code="error.no_data", error="No matching answer columns found in the dataset.")
             return
 
-        df_combined = pd.concat(all_records, ignore_index=True)
+        df_combined = canonical_row_order(
+            pd.concat(all_records, ignore_index=True)
+        )
         total_docs = len(df_combined)
 
         # Check for a resumable checkpoint.

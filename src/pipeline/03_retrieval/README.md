@@ -23,8 +23,9 @@ Because standard dense embeddings (especially Bi-Encoders) might miss subtle sem
 `collect_theme_documents()` queries scalar classification metadata written during vector construction:
 - Frequency counts use only `theme_primary`, so every response is counted once.
 - Definite evidence is a non-ambiguous primary assignment.
-- Ambiguous evidence may be returned for each persisted candidate theme.
-- Existing dashboard metadata filters are combined with primary/candidate filters in Chroma.
+- Ambiguous evidence is an unsure primary assignment. It is returned for that primary theme only, so the comments listed under a theme are the ones its count is based on.
+- Evidence with equal scores is ordered by text and document ID, not by how the database returns it.
+- Existing dashboard metadata filters are combined with the primary-theme filter in Chroma.
 - Missing, building, or configuration-incompatible classification data fails with a fresh-build requirement instead of loading models at read time.
 
 ---

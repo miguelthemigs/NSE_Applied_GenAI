@@ -14,6 +14,12 @@ AVAILABLE_EMBEDDING_MODELS = (
     "Octen/Octen-Embedding-8B",
 )
 
+# US6: the checkpoints are bfloat16, where padding shifts similarities by up to
+# 0.01 depending on the other answers in the batch, enough to change themes.
+# float32 removes that, but only the 0.6B model is small enough for it (about
+# 3.5 GB); the larger models rely on the canonical row order in vector_builder.
+FULL_PRECISION_EMBEDDING_MODELS = frozenset({"Octen/Octen-Embedding-0.6B"})
+
 
 def _trust_remote_code_enabled() -> bool:
     return os.environ.get("EMBEDDING_TRUST_REMOTE_CODE", "").strip().lower() in {
@@ -43,11 +49,15 @@ def _load_embedding_model_cached(
     trust_remote_code: bool,
 ) -> SentenceTransformer:
     from sentence_transformers import SentenceTransformer
+    model_kwargs = (
+        {"dtype": "float32"} if model_id in FULL_PRECISION_EMBEDDING_MODELS else {}
+    )
     return SentenceTransformer(
         model_id,
         device=device,
         local_files_only=local_files_only,
         trust_remote_code=trust_remote_code,
+        model_kwargs=model_kwargs,
     )
 
 

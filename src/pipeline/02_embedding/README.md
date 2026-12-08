@@ -14,10 +14,12 @@ This module manages the instantiation and caching of the embedding models.
 - **Supported framework:** Uses `SentenceTransformer`.
 - **Environment & Inference context:** Dynamically checks device availability (MPS/NVIDIA CUDA/AMD ROCm/CPU) via `src.utils.model_device` and respects environment variables like `HF_HUB_OFFLINE` to enforce offline execution using locally cached weights.
 - It leverages an `lru_cache` to keep models in memory without multiple allocations across requests.
+- **Precision:** the default 0.6B model is loaded in `float32`. In its native `bfloat16`, padding made an answer's similarities depend on the other answers in its batch, so the order of the rows could change its theme. The 4B and 8B models are too large for this and keep their native precision.
 
 ### 2. `vector_builder.py`
 This is the workhorse of the embedding process. It takes the text from the `.csv` file, chunks/batches it, passes it through the embedding model, and persists the vectors into ChromaDB.
 - **Batching & Streaming:** Defines a streaming generator function (`build_vector_db_stream`) that yields JSON strings, allowing an external caller (e.g., an API endpoint) to report real-time processing progress bars.
+- **Canonical row order:** `canonical_row_order()` sorts the rows on their content before anything is embedded. The same data gives the same batches, document IDs and themes, whatever the row or column order of the export.
 - **Checkpointing / Resumption:** Saves versioned checkpoint metadata and uses deterministic document IDs plus Chroma upserts. Replaying a partially committed batch cannot duplicate assignments.
 - **Metadata Management:** Stores dashboard metadata and scalar theme-classification fields directly on each Chroma document. Candidate fields are queryable without modifying Chroma's internal SQLite schema.
 - **Response Quality:** Labels conservative Dutch, English, and German filler responses such as `geen opmerkingen`, `no comment`, and `kein Kommentar` as `low_information` metadata. Retrieval reserves these responses for the `No Meaningful Response` sink theme.
@@ -26,7 +28,7 @@ This is the workhorse of the embedding process. It takes the text from the `.csv
 ### 3. `theme_classifier.py`
 Classifies responses while their embeddings are already in memory:
 - Embedding cosine similarity selects the configured top candidate themes.
-- One batched cross-encoder call scores `(theme definition, response)` pairs.
+- The cross-encoder scores one `(theme definition, response)` pair at a time (`RERANKER_BATCH_SIZE = 1`), so a score never depends on other answers.
 - The highest raw reranker score selects the primary theme. These model-specific scores are not probabilities.
 - A configurable top-two score margin marks ambiguous responses.
 - If reranking is disabled, cosine similarity is stored as the explicit fallback method.

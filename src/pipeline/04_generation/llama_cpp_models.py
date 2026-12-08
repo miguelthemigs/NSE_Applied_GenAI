@@ -71,6 +71,9 @@ class LlamaCppGenerationSettings:
             payload["response_format"] = {"type": "json_object"}
         if self.seed is not None:
             payload["seed"] = self.seed
+        # US6: reusing a cached prompt prefix can change the output, so a summary
+        # would depend on which summary the server wrote before it.
+        payload["cache_prompt"] = False
         return payload
 
     def to_dict(self) -> dict[str, Any]:
